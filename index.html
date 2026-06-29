@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Jamping — Архипелаг</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #0a1020;
+      font-family: sans-serif;
+    }
+    #game {
+      display: block;
+      cursor: crosshair;
+    }
+    #splash {
+      position: fixed; inset: 0;
+      background: radial-gradient(ellipse at center, #0d2137 0%, #010509 100%);
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      color: #e0e0e0; z-index: 100;
+      transition: opacity 0.6s;
+    }
+    #splash h1 {
+      font-size: 3.2rem; letter-spacing: 0.12em;
+      color: #ffd54f; text-shadow: 0 0 30px #ffa000;
+      margin-bottom: 0.3em;
+    }
+    #splash p {
+      font-size: 1.1rem; color: #b0bec5;
+      max-width: 480px; text-align: center;
+      line-height: 1.6;
+    }
+    #splash .sub { font-size: 0.88rem; color: #546e7a; margin-top: 0.6em; }
+    #splash button {
+      margin-top: 2.4em;
+      padding: 0.7em 2.6em;
+      font-size: 1.05rem; font-weight: bold;
+      background: #ffd54f; color: #1a1200; border: none;
+      border-radius: 8px; cursor: pointer;
+      box-shadow: 0 0 24px #ffa00066;
+      transition: transform 0.15s, box-shadow 0.15s;
+    }
+    #splash button:hover {
+      transform: scale(1.05);
+      box-shadow: 0 0 40px #ffa000aa;
+    }
+    .controls-grid {
+      display: grid; grid-template-columns: 1fr 1fr;
+      gap: 0.35em 2em; margin-top: 1.4em;
+      font-size: 0.9rem; color: #78909c;
+    }
+    .controls-grid span { color: #80cbc4; font-weight: bold; }
+  </style>
+</head>
+<body>
+
+<div id="splash">
+  <h1>⛵ JAMPING</h1>
+  <p>Ты просыпаешься на архипелаге из 25 островов после крушения корабля.<br>
+  Исследуй острова, строй плоты, ныряй в подводные пещеры,<br>
+  торгуй с племенами — и раскрой тайну, почему ты здесь.</p>
+
+  <div class="controls-grid">
+    <div><span>WASD / ↑↓←→</span> — движение</div>
+    <div><span>E</span> — взаимодействие / разговор</div>
+    <div><span>R</span> — сесть / сойти с плота</div>
+    <div><span>C</span> — крафт плота</div>
+    <div><span>I</span> — инвентарь</div>
+    <div><span>M</span> — карта архипелага</div>
+    <div><span>1–8</span> — слоты хотбара</div>
+    <div><span>U / F</span> — использовать предмет</div>
+  </div>
+
+  <button id="startBtn">🌊 Начать путешествие</button>
+  <p class="sub">Браузерная игра · Без загрузок · Сохраняется автоматически</p>
+</div>
+
+<canvas id="game"></canvas>
+
+<script src="bundle.js"></script>
+
+<script>
+  document.getElementById('startBtn').addEventListener('click', () => {
+    const splash = document.getElementById('splash');
+    splash.style.opacity = '0';
+    setTimeout(() => splash.remove(), 600);
+    // Unlock audio context on user gesture
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    ac.resume();
+  });
+</script>
+</body>
+</html>
