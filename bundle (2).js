@@ -34,6 +34,11 @@
     dirt: { top: 0x8a6a3d, side: 0x8a6a3d },
     stone: { top: 0x9a9a9a, side: 0x9a9a9a },
     sand: { top: 0xe0d18b, side: 0xe0d18b },
+    obsidian: { top: 0x1a1226, side: 0x1a1226 },
+    portal: { top: 0x9b30ff, side: 0x9b30ff },
+    netherrack: { top: 0x5a2323, side: 0x5a2323 },
+    lava: { top: 0xff7a1a, side: 0xff7a1a },
+    glowstone: { top: 0xf6c96a, side: 0xf6c96a },
     water: { top: 0x3f7fbf, side: 0x3f7fbf },
     wood: { top: 0xb08a4a, side: 0x6b4f2a },
     leaves: { top: 0x4a8f2a, side: 0x4a8f2a },
@@ -472,6 +477,10 @@
     stone: makePlainStoneTexture(),
     bedrock: makeBedrockTexture(),
     sand: makeNoiseTexture(BLOCK_TYPES.sand.top, 7, 25),
+    obsidian: makeNoiseTexture(BLOCK_TYPES.obsidian.top, 6, 14),
+    netherrack: makeNoiseTexture(BLOCK_TYPES.netherrack.top, 7, 24),
+    lava: makeNoiseTexture(BLOCK_TYPES.lava.top, 6, 34),
+    glowstone: makeNoiseTexture(BLOCK_TYPES.glowstone.top, 6, 22),
     water: makeNoiseTexture(BLOCK_TYPES.water.top, 8, 20),
     woodSide: makeWoodSideTexture(),
     woodTop: makeWoodTopTexture(),
@@ -506,6 +515,11 @@
     stone: makeMaterial(TEXTURES.stone),
     bedrock: makeMaterial(TEXTURES.bedrock),
     sand: makeMaterial(TEXTURES.sand),
+    obsidian: makeMaterial(TEXTURES.obsidian),
+    portal: new THREE.MeshLambertMaterial({ color: 0x9b30ff, emissive: 0x6a0dad, transparent: true, opacity: 0.72 }),
+    netherrack: makeMaterial(TEXTURES.netherrack),
+    lava: new THREE.MeshLambertMaterial({ map: TEXTURES.lava, emissive: 0xff5500, emissiveIntensity: 0.9 }),
+    glowstone: new THREE.MeshLambertMaterial({ map: TEXTURES.glowstone, emissive: 0xffb84d, emissiveIntensity: 0.6 }),
     water: makeMaterial(TEXTURES.water),
     wood: [
       makeMaterial(TEXTURES.woodSide), makeMaterial(TEXTURES.woodSide),
@@ -546,7 +560,9 @@
   const VIEW = 4;           // load radius in chunks around the player
   const WORLD_LIMIT = 5000; // half-extent → a 10000 × 10000 world
   const chunks = new Map(); // "cx,cz" -> { keys: [world-keys created by this chunk] }
-  const edits = new Map();  // "x,y,z" -> type (player-placed/changed) or null (removed)
+  let dim = 'overworld';    // current dimension: 'overworld' | 'nether'
+  const editsByDim = { overworld: new Map(), nether: new Map() };
+  let edits = editsByDim.overworld; // "x,y,z" -> type (player-placed/changed) or null (removed)
   let genKeys = null;       // while loading a chunk, created keys are pushed here
   function chunkKeyOf(x, z) { return Math.floor(x / CHUNK) + ',' + Math.floor(z / CHUNK); }
 
@@ -576,9 +592,33 @@
     return h;
   }
 
+  // ---- Nether ("Ад") generation: netherrack terrain under a roof, with lava lakes ----
+  const NETHER_CEIL = 30;   // solid netherrack roof
+  const NETHER_LAVA = 5;    // lava fills low ground up to this level
+  const netherHCache = new Map();
+  function netherHeightAt(x, z) {
+    const ck = x + ',' + z;
+    if (netherHCache.has(ck)) return netherHCache.get(ck);
+    let n = vnoise(x, z, 0.06, SEED + 400) * 1.0 + vnoise(x, z, 0.15, SEED + 401) * 0.45;
+    n /= 1.45;
+    const h = Math.floor(3 + n * 12); // rugged floor between 3 and 15
+    netherHCache.set(ck, h);
+    return h;
+  }
+  function netherBlockTypeAt(x, y, z) {
+    if (y > NETHER_CEIL) return null;
+    if (y >= NETHER_CEIL - 1) return 'netherrack';                 // roof
+    const h = netherHeightAt(x, z);
+    if (y <= h) return 'netherrack';                               // solid ground
+    if (y <= NETHER_LAVA) return 'lava';                           // lava lakes in the lows
+    if (y >= NETHER_CEIL - 4 && hash(x, z * 3 + y * 7, 410) > 0.92) return 'glowstone'; // ceiling glow
+    return null;
+  }
+
   const WORLD_BOTTOM = -80;   // absolute floor for physics scans
   const CRUST_DEPTH = 75;     // how many blocks of ground exist below each surface column
 
+  function isUnbreakable(t) { return t === 'bedrock' || t === 'lava'; } // lava & bedrock can't be mined
   function addBlock(x, y, z, type, unbreakable = false) {
     const k = key(x, y, z);
     if (world.has(k)) return;
@@ -646,6 +686,7 @@
 
   function treeAt(x, z) {
     if (Math.abs(x) <= 1 && Math.abs(z) <= 1) return false; // keep spawn clear
+    if (structureFootprintAt(x, z)) return false;           // no trees inside structures
     return hash(x + SEED, z, 99) > 0.985;
   }
   function trunkHeight(cx, cz) { return 4 + Math.floor(hash(cx, cz, 71) * 2); } // 4..5
@@ -671,10 +712,84 @@
     return null;
   }
 
+  // ---- Structures: villages (plank houses w/ chests) and ruined portals ----
+  // Deterministic placement on a coarse grid; each cell may hold one structure,
+  // anchored fully inside the cell so only the containing cell must be checked.
+  const STRUCT_GRID = 26;                        // smaller cells → houses cluster into big villages
+  const HOUSE_W = 7, HOUSE_D = 7, HOUSE_WALL = 4; // roomy wooden houses
+  function cellOf(v) { return Math.floor(v / STRUCT_GRID); }
+
+  function structAnchor(gx, gz) {
+    if (hash(gx * 13 + 7, gz * 29 + 3, 555) < 0.82) return null; // ~18% of cells populated (rarer structures)
+    const isPortal = hash(gx * 5 + 1, gz * 11 + 9, 556) > 0.82;  // ~18% portals, rest houses
+    const foot = isPortal ? 4 : HOUSE_W;
+    const span = STRUCT_GRID - foot - 3;
+    const ax = gx * STRUCT_GRID + 1 + Math.floor(hash(gx, gz, 557) * span);
+    const az = gz * STRUCT_GRID + 1 + Math.floor(hash(gx, gz, 558) * span);
+    if (Math.abs(ax) < 8 && Math.abs(az) < 8) return null; // keep spawn area clear
+    const gy = heightAt(ax, az);
+    if (gy <= 2) return null;                              // not in/near water
+    return { type: isPortal ? 'portal' : 'house', ax, az, gy };
+  }
+
+  // a wooden house on a stone foundation, with a door, windows and a corner chest
+  function houseBlock(dx, dy, dz) {
+    const W = HOUSE_W, D = HOUSE_D, WH = HOUSE_WALL;
+    if (dx < 0 || dx >= W || dz < 0 || dz >= D) return undefined; // outside footprint
+    if (dy < 0) return dy >= -5 ? 'stone' : undefined;            // foundation / leg fill
+    if (dy === 0) return 'wood';                                  // wooden floor
+    if (dy === WH + 1) return 'wood';                             // wooden roof
+    if (dy > WH + 1) return undefined;
+    const onWall = dx === 0 || dx === W - 1 || dz === 0 || dz === D - 1;
+    if (onWall) {
+      if (dz === 0 && dx === (W >> 1) && (dy === 1 || dy === 2)) return 'air'; // doorway
+      if (dy === 2 && (dx === (W >> 1) || dz === (D >> 1))) return 'air';      // windows
+      return 'wood';                                                           // wooden walls
+    }
+    if (dx === 1 && dz === 1 && dy === 1) return 'chest';         // loot chest inside
+    return 'air';                                                 // interior
+  }
+
+  // a complete obsidian portal: 4 wide (dx 0..3) × 5 tall (dy 0..4), standing in the dz===1 plane
+  function portalBlock(dx, dy, dz) {
+    if (dx < 0 || dx > 3 || dz < 0 || dz > 2) return undefined;
+    if (dy < 0) return dy >= -2 ? 'stone' : undefined;            // stone foundation
+    if (dz === 1) {                                               // the frame's plane
+      const bottomTop = (dy === 0 || dy === 4);                   // full bottom & top bars
+      const sides = (dx === 0 || dx === 3) && dy >= 1 && dy <= 3;  // full side pillars
+      if (bottomTop || sides) return 'obsidian';
+      if (dx >= 1 && dx <= 2 && dy >= 1 && dy <= 3) return 'air';  // open interior (light it)
+      return undefined;
+    }
+    if (dy === 0) return 'stone';                                 // stone platform around it
+    if (dx === 0 && dz === 0 && dy === 1) return 'chest';         // chest beside the portal
+    return undefined;
+  }
+
+  function structureBlockAt(x, y, z) {
+    const s = structAnchor(cellOf(x), cellOf(z));
+    if (!s) return undefined;
+    const dx = x - s.ax, dz = z - s.az, dy = y - s.gy;
+    return s.type === 'house' ? houseBlock(dx, dy, dz) : portalBlock(dx, dy, dz);
+  }
+
+  // does a structure occupy this column? (used to suppress trees on top of it)
+  function structureFootprintAt(x, z) {
+    const s = structAnchor(cellOf(x), cellOf(z));
+    if (!s) return false;
+    const dx = x - s.ax, dz = z - s.az;
+    const w = s.type === 'portal' ? 4 : HOUSE_W;
+    const d = s.type === 'portal' ? 3 : HOUSE_D;
+    return dx >= -1 && dx <= w && dz >= -1 && dz <= d;
+  }
+
   // logical block type at any coordinate (edits override procedural terrain + trees)
   function blockTypeAt(x, y, z) {
     const k = key(x, y, z);
     if (edits.has(k)) return edits.get(k); // placed type, or null if removed
+    if (dim === 'nether') return netherBlockTypeAt(x, y, z);
+    const st = structureBlockAt(x, y, z);
+    if (st !== undefined) return st === 'air' ? null : st; // structures override terrain
     const h = heightAt(x, z);
     const bottom = h - CRUST_DEPTH;
     if (y > h) return treeBlockAt(x, y, z);
@@ -700,12 +815,14 @@
     chunks.set(kk, rec);
     genKeys = rec.keys;
     const x0 = cx * CHUNK, z0 = cz * CHUNK;
+    const isNether = dim === 'nether';
     for (let x = x0; x < x0 + CHUNK; x++) {
       for (let z = z0; z < z0 + CHUNK; z++) {
-        const h = heightAt(x, z);
-        for (let y = h - CRUST_DEPTH; y <= h + 8; y++) { // +8 covers trees above ground
+        const yBot = isNether ? -2 : heightAt(x, z) - CRUST_DEPTH;
+        const yTop = isNether ? NETHER_CEIL : heightAt(x, z) + 12; // +12 covers trees & structures
+        for (let y = yBot; y <= yTop; y++) {
           const t = blockTypeAt(x, y, z);
-          if (t && isExposed(x, y, z)) addBlock(x, y, z, t, t === 'bedrock');
+          if (t && isExposed(x, y, z)) addBlock(x, y, z, t, isUnbreakable(t));
         }
       }
     }
@@ -736,7 +853,7 @@
       const nx = x + dx, ny = y + dy, nz = z + dz;
       if (world.has(key(nx, ny, nz))) continue;
       const t = blockTypeAt(nx, ny, nz);
-      if (t) addBlock(nx, ny, nz, t, t === 'bedrock');
+      if (t) addBlock(nx, ny, nz, t, isUnbreakable(t));
     }
   }
 
@@ -876,7 +993,25 @@
   });
 
   function solidAt(x, y, z) {
-    return world.has(key(Math.round(x), Math.round(y), Math.round(z)));
+    const m = world.get(key(Math.round(x), Math.round(y), Math.round(z)));
+    return !!m && m.userData.type !== 'portal'; // portal blocks are walk-through
+  }
+
+  const PLAYER_RADIUS = 0.3;
+  function collidesAt(x, z, topY) {
+    // блоки, чей центр попадает в тело игрока: от чуть выше ступней до головы
+    // (блок пола под ногами не учитываем, иначе стоять на месте = столкновение)
+    const feetY = topY - player.height;
+    const yStart = Math.round(feetY + 0.5);
+    const yEnd = Math.round(topY);
+    for (const dx of [-PLAYER_RADIUS, PLAYER_RADIUS]) {
+      for (const dz of [-PLAYER_RADIUS, PLAYER_RADIUS]) {
+        for (let y = yStart; y <= yEnd; y++) {
+          if (solidAt(x + dx, y, z + dz)) return true;
+        }
+      }
+    }
+    return false;
   }
 
   function raycastBlock() {
@@ -933,9 +1068,38 @@
     }
   }
 
+  // special standalone item: the lighter (flint & steel) — lights ruined portals
+  TOOL_ICON['lighter'] = '🔥';
+  TOOL_COLOR['lighter'] = '#d8d8d8';
+  TOOL_NAME['lighter'] = 'Зажигалка';
+
   function toolInfo(id) {
     const [mat, kind] = id.split('_');
     return { mat, kind, tier: TOOL_MAT[mat] ? TOOL_MAT[mat].tier : 0 };
+  }
+
+  // ---- Tool durability ----
+  // max uses per material; armor pieces have no durability (cosmetic)
+  const DURA_BY_MAT = { wood: 60, stone: 132, iron: 250, gold: 33, diamond: 1562 };
+  const TOOL_MAX_USES = {};
+  for (const mat of Object.keys(TOOL_MAT)) {
+    for (const kind of Object.keys(TOOL_KIND)) TOOL_MAX_USES[`${mat}_${kind}`] = DURA_BY_MAT[mat];
+  }
+  TOOL_MAX_USES['lighter'] = 65;
+
+  // build a tool slot, stamping full durability if the tool wears out
+  function makeTool(tool) {
+    const u = TOOL_MAX_USES[tool];
+    return u != null ? { kind: 'tool', tool, uses: u, maxUses: u } : { kind: 'tool', tool };
+  }
+
+  // small durability bar drawn inside a tool slot
+  function duraBarHTML(slot) {
+    if (!slot || !slot.maxUses) return '';
+    const r = Math.max(0, slot.uses / slot.maxUses);
+    const col = r > 0.5 ? '#6ac54a' : r > 0.25 ? '#e0c020' : '#e05030';
+    return `<div style="position:absolute;left:6px;right:6px;bottom:4px;height:4px;background:#333;border-radius:2px;">`
+      + `<div style="width:${r * 100}%;height:100%;background:${col};border-radius:2px;"></div></div>`;
   }
 
   // minimum pickaxe tier to break a block (0 = bare hand is fine).
@@ -945,6 +1109,7 @@
     stone: 1, coalOre: 1, furnace: 1,
     ironOre: 2, lapisOre: 2,
     goldOre: 3, redstoneOre: 3, diamondOre: 3,
+    obsidian: 4, // only a diamond pickaxe can break obsidian
   };
 
   // nice labels + swatch color for blocks shown in the hotbar
@@ -954,6 +1119,8 @@
     coalOre: 'Уголь', ironOre: 'Железо', goldOre: 'Золото',
     diamondOre: 'Алмаз', redstoneOre: 'Редстоун', lapisOre: 'Лазурит',
     crafting: 'Верстак', furnace: 'Печь', chest: 'Сундук', torch: 'Факел',
+    obsidian: 'Обсидиан', portal: 'Портал',
+    netherrack: 'Адский камень', lava: 'Лава', glowstone: 'Светокамень',
   };
   function blockSwatch(type) {
     if (BLOCK_TYPES[type]) return '#' + BLOCK_TYPES[type].top.toString(16).padStart(6, '0');
@@ -992,6 +1159,31 @@
     return 1;
   }
 
+  // ---- Chest storage (each chest has its own slots, keyed by world position) ----
+  const CHEST_SLOTS = 15; // 3 rows × 5
+  const chestStores = new Map();
+  function fillChestLoot(store, x, y, z) {
+    const pool = ['wood', 'stone', 'coalOre', 'ironOre', 'torch', 'goldOre', 'diamondOre', 'sand', 'crafting'];
+    const n = 3 + Math.floor(hash(x, z, 700 + y) * 4); // 3..6 stacks
+    for (let i = 0; i < n; i++) {
+      const item = pool[Math.floor(hash(x + i * 7, z - i * 3, 701) * pool.length)];
+      const cnt = 1 + Math.floor(hash(x - i, z + i * 5, 702) * 8);
+      store[i] = { kind: 'block', block: item, count: cnt };
+    }
+    // sometimes a bonus lighter tucked inside
+    if (hash(x, z, 703) > 0.6) store[Math.min(n, CHEST_SLOTS - 1)] = makeTool('lighter');
+  }
+  function getChestStore(x, y, z) {
+    const ck = x + ',' + y + ',' + z;
+    let s = chestStores.get(ck);
+    if (!s) {
+      s = new Array(CHEST_SLOTS).fill(null);
+      if (!edits.has(key(x, y, z))) fillChestLoot(s, x, y, z); // structure chests come with loot
+      chestStores.set(ck, s);
+    }
+    return s;
+  }
+
   const MAX_STACK = 64;
   function collectBlock(type) {
     // stack into an existing slot of the same block that isn't full yet
@@ -1011,10 +1203,19 @@
   function addTool(tool) {
     for (const store of stores) {
       for (let i = 0; i < store.length; i++) {
-        if (!store[i]) { store[i] = { kind: 'tool', tool }; return true; }
+        if (!store[i]) { store[i] = makeTool(tool); return true; }
       }
     }
     return false; // no room
+  }
+
+  // wear down the selected tool by one use; remove it when it breaks
+  function damageHeldTool() {
+    const slot = hotbar[selected];
+    if (!slot || slot.kind !== 'tool' || slot.uses == null) return;
+    slot.uses--;
+    if (slot.uses <= 0) { hotbar[selected] = null; flashName('Инструмент сломался!'); }
+    renderHotbar();
   }
 
   function countItem(block) {
@@ -1050,6 +1251,7 @@
   RECIPES.push({ name: 'Факел ×2', block: 'torch', out: 2, cost: { wood: 1, coalOre: 1 }, table: false });
   RECIPES.push({ name: 'Сундук', block: 'chest', cost: { wood: 8 }, table: true });
   RECIPES.push({ name: 'Печь', block: 'furnace', cost: { stone: 8 }, table: true });
+  RECIPES.push({ name: 'Зажигалка', tool: 'lighter', cost: { ironOre: 1, coalOre: 1 }, table: true });
   // every tool: material × kind (all need a workbench)
   const KIND_COST = { pickaxe: 3, axe: 3, shovel: 1, sword: 2, hoe: 2 };
   for (const mat of Object.keys(TOOL_MAT)) {
@@ -1103,8 +1305,8 @@
       el.innerHTML = '';
       if (!slot) continue;
       if (slot.kind === 'tool') {
-        el.textContent = TOOL_ICON[slot.tool];
         el.style.color = TOOL_COLOR[slot.tool];
+        el.innerHTML = `<span>${TOOL_ICON[slot.tool]}</span>` + duraBarHTML(slot);
       } else {
         el.style.color = '#fff';
         const sw = document.createElement('div');
@@ -1125,7 +1327,8 @@
 
   // ---- Inventory / crafting panel UI ----
   let craftOpen = false;
-  let craftMode = 'inventory'; // 'inventory' (E) or 'table' (using a workbench)
+  let craftMode = 'inventory'; // 'inventory' (E), 'table' (workbench), or 'chest'
+  let openChest = null;        // the chest store array currently being viewed
   const craftEl = document.createElement('div');
   craftEl.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(15,20,12,0.96);border:2px solid #8bc34a;border-radius:10px;padding:18px 22px;z-index:80;color:#e0e0e0;min-width:320px;max-width:92vw;max-height:86vh;overflow-y:auto;display:none;font-family:sans-serif;';
   document.body.appendChild(craftEl);
@@ -1180,7 +1383,7 @@
   function slotHTML(slot) {
     if (!slot) return '';
     if (slot.kind === 'tool') {
-      return `<span style="font-size:22px;color:${TOOL_COLOR[slot.tool]};text-shadow:0 1px 2px #000;">${TOOL_ICON[slot.tool]}</span>`;
+      return `<span style="font-size:22px;color:${TOOL_COLOR[slot.tool]};text-shadow:0 1px 2px #000;">${TOOL_ICON[slot.tool]}</span>` + duraBarHTML(slot);
     }
     return `<div style="width:26px;height:26px;border-radius:3px;background:${blockSwatch(slot.block)};box-shadow:inset 0 0 0 1px rgba(0,0,0,0.4);"></div>`
       + `<span style="position:absolute;right:3px;bottom:1px;font-size:12px;font-weight:bold;">${slot.count}</span>`;
@@ -1189,7 +1392,7 @@
   function renderCraft() {
     if (!craftOpen) { craftEl.style.display = 'none'; return; }
     craftEl.style.display = 'block';
-    const title = craftMode === 'table' ? '🔨 Верстак' : '🎒 Инвентарь';
+    const title = craftMode === 'chest' ? '📦 Сундук' : craftMode === 'table' ? '🔨 Верстак' : '🎒 Инвентарь';
     craftEl.innerHTML = `<h3 style="color:#8bc34a;margin-bottom:12px;letter-spacing:0.05em;">${title}</h3>`;
 
     // inventory grid: backpack (18) then hotbar row (9)
@@ -1229,9 +1432,22 @@
       armorWrap.appendChild(cell);
     }
 
-    craftEl.appendChild(gridWrap);
-    craftEl.appendChild(armorWrap);
+    // chest contents grid (shown above the player inventory when a chest is open)
+    if (craftMode === 'chest' && openChest) {
+      const chestWrap = document.createElement('div');
+      chestWrap.style.cssText = 'display:flex;flex-direction:column;gap:4px;margin-bottom:14px;';
+      const lbl = document.createElement('div');
+      lbl.textContent = 'Содержимое сундука:';
+      lbl.style.cssText = 'font-size:0.85rem;color:#aed581;margin-bottom:2px;';
+      chestWrap.appendChild(lbl);
+      for (let r = 0; r < 3; r++) chestWrap.appendChild(makeRow(openChest, r * 5, 5, false));
+      craftEl.appendChild(chestWrap);
+    }
 
+    craftEl.appendChild(gridWrap);
+    if (craftMode !== 'chest') craftEl.appendChild(armorWrap);
+
+    if (craftMode !== 'chest') {
     // recipes for this mode
     const recipes = RECIPES.filter((r) => craftMode === 'table' || !r.table);
     recipes.forEach((r) => {
@@ -1250,10 +1466,13 @@
       row.appendChild(info); row.appendChild(btn);
       craftEl.appendChild(row);
     });
+    }
 
     const tip = document.createElement('div');
     tip.style.cssText = 'margin-top:12px;font-size:0.78rem;color:#78909c;';
-    tip.textContent = craftMode === 'table'
+    tip.textContent = craftMode === 'chest'
+      ? 'Клик — переложить предмет между сундуком и инвентарём. E — закрыть'
+      : craftMode === 'table'
       ? 'Клик — взять/переложить предмет. Кирки крафтятся тут. E — закрыть'
       : 'Клик — взять/переложить предмет между слотами. E — закрыть';
     craftEl.appendChild(tip);
@@ -1266,10 +1485,19 @@
     if (document.pointerLockElement === canvas) document.exitPointerLock();
     renderCraft();
   }
+  function openChestUI(x, y, z) {
+    openChest = getChestStore(x, y, z);
+    craftMode = 'chest';
+    craftOpen = true;
+    mouseHeld = false; stopMining();
+    if (document.pointerLockElement === canvas) document.exitPointerLock();
+    renderCraft();
+  }
   function closeCraft() {
     // don't lose a picked-up stack: drop it back into the first free slot
     if (heldStack) {
-      for (const store of stores) {
+      const pools = openChest ? [hotbar, mainInv, openChest] : stores;
+      for (const store of pools) {
         const i = store.indexOf(null);
         if (i !== -1) { store[i] = heldStack; heldStack = null; break; }
       }
@@ -1277,6 +1505,7 @@
       renderCursor(); renderHotbar();
     }
     craftOpen = false;
+    openChest = null;
     renderCraft();
   }
   function toggleCraft() { craftOpen ? closeCraft() : openCraft('inventory'); }
@@ -1298,6 +1527,7 @@
     chest: 0.6, torch: 0.2, furnace: 1.2,
     stone: 1.0, coalOre: 1.0, ironOre: 1.4, lapisOre: 1.4,
     goldOre: 1.8, redstoneOre: 1.8, diamondOre: 1.8,
+    obsidian: 5.0, // very slow to mine
   };
   const breakOverlay = new THREE.Mesh(
     new THREE.BoxGeometry(1.03, 1.03, 1.03),
@@ -1343,6 +1573,7 @@
       removeBlock(x, y, z);
       revealAround(x, y, z); // expose neighbors so you can keep digging
       collectBlock(type);
+      damageHeldTool();      // wear down the tool used to break it
       renderHotbar();
       stopMining();
     }
@@ -1358,13 +1589,54 @@
   });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
+  // flood-fill the enclosed interior of an obsidian frame in one vertical plane.
+  // axis 'x' varies x&y (constant z); axis 'z' varies z&y (constant x).
+  // returns the air/portal cells if fully enclosed by obsidian within a cap, else null.
+  function fillPortalPlane(px, py, pz, axis) {
+    const cells = [], seen = new Set(), stack = [[px, py, pz]], cap = 60;
+    while (stack.length) {
+      const [x, y, z] = stack.pop();
+      const kk = x + ',' + y + ',' + z;
+      if (seen.has(kk)) continue;
+      seen.add(kk);
+      const t = blockTypeAt(x, y, z);
+      if (t === 'obsidian') continue;            // frame edge → boundary
+      if (t && t !== 'portal') return null;        // solid non-frame block → not a clean interior
+      cells.push([x, y, z]);                        // air or already-portal → interior
+      if (cells.length > cap) return null;          // too big / not enclosed
+      stack.push([x, y + 1, z], [x, y - 1, z]);
+      if (axis === 'x') stack.push([x + 1, y, z], [x - 1, y, z]);
+      else stack.push([x, y, z + 1], [x, y, z - 1]);
+    }
+    return cells.length ? cells : null;
+  }
+
   function placeBlock() {
     const result = raycastBlock();
     if (!result) return;
     // right-clicking a workbench opens the full crafting menu instead of placing
     const target = world.get(key(result.hit.x, result.hit.y, result.hit.z));
     if (target && target.userData.type === 'crafting') { openCraft('table'); return; }
+    if (target && target.userData.type === 'chest') { openChestUI(result.hit.x, result.hit.y, result.hit.z); return; }
     const slot = hotbar[selected];
+    // lighter: right-click obsidian to light a portal block in the empty space in front
+    if (slot && slot.kind === 'tool' && slot.tool === 'lighter') {
+      if (target && target.userData.type === 'obsidian' && result.prev) {
+        const p = result.prev;
+        // light the whole enclosed frame at once (auto-detect its plane), else just this cell
+        const cells = fillPortalPlane(p.x, p.y, p.z, 'x') || fillPortalPlane(p.x, p.y, p.z, 'z')
+          || [[p.x, p.y, p.z]];
+        for (const [x, y, z] of cells) {
+          if (blockTypeAt(x, y, z) === 'portal') continue;
+          edits.set(key(x, y, z), 'portal');
+          addBlock(x, y, z, 'portal');
+        }
+        damageHeldTool(); // the lighter wears out
+      } else if (!(target && target.userData.type === 'obsidian')) {
+        flashName('Нужен обсидиан');
+      }
+      return;
+    }
     if (!slot || slot.kind !== 'block' || slot.count <= 0) return;
     if (!result.prev) return;
     // don't place inside the player
@@ -1400,8 +1672,12 @@
     if (keys['d']) move.add(right);
     if (move.lengthSq() > 0) move.normalize().multiplyScalar(player.speed * dt);
 
-    player.pos.x += move.x;
-    player.pos.z += move.z;
+    if (!collidesAt(player.pos.x + move.x, player.pos.z, player.pos.y)) {
+      player.pos.x += move.x;
+    }
+    if (!collidesAt(player.pos.x, player.pos.z + move.z, player.pos.y)) {
+      player.pos.z += move.z;
+    }
     // keep the player inside the 10000 × 10000 world
     player.pos.x = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, player.pos.x));
     player.pos.z = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, player.pos.z));
@@ -1438,6 +1714,7 @@
       camera.position.copy(player.pos);
     }
     updateChunks(); // stream chunks in/out as the player moves
+    handlePortal(); // step into a lit portal to travel between dimensions
     updateMining(dt);
   }
 
@@ -1446,6 +1723,72 @@
       if (solidAt(x, y, z)) return y + 0.5;
     }
     return WORLD_BOTTOM;
+  }
+
+  // ---- Dimension travel through portals ----
+  let returnPos = null;      // where to arrive back in the overworld
+  let portalCooldown = false; // block re-teleport until the player steps out of the portal
+
+  function reloadWorld() {
+    for (const kk of [...chunks.keys()]) unloadChunk(kk);
+    lastChunkKey = null;
+    updateChunks();
+  }
+  function isPortalBlock(x, y, z) {
+    const m = world.get(key(x, y, z));
+    return !!m && m.userData.type === 'portal';
+  }
+  // feet level of the walkable nether floor at x,z (ground top, or lava surface in the lows)
+  function netherFloorY(x, z) {
+    return Math.max(netherHeightAt(x, z), NETHER_LAVA) + 1;
+  }
+  // build an obsidian pad + a lit portal in the nether so the player can return
+  function buildNetherArrival(x, z) {
+    const e = editsByDim.nether;
+    const fy = netherFloorY(x, z);
+    for (let dx = -1; dx <= 2; dx++) for (let dz = -1; dz <= 1; dz++) e.set(key(x + dx, fy - 1, z + dz), 'obsidian'); // safe pad
+    // a small obsidian frame with portal blocks inside, standing along x
+    for (let dy = 0; dy <= 4; dy++) {
+      for (let dx = 0; dx <= 2; dx++) {
+        const frame = dy === 0 || dy === 4 || dx === 0 || dx === 2;
+        if (frame) e.set(key(x + dx, fy + dy, z), 'obsidian');
+        else e.set(key(x + dx, fy + dy, z), 'portal');
+      }
+    }
+    return fy;
+  }
+  function applyDimensionSky() {
+    const nether = dim === 'nether';
+    scene.background = new THREE.Color(nether ? 0x2a0d0d : 0x87ceeb);
+    scene.fog.color.set(nether ? 0x2a0d0d : 0x87ceeb);
+  }
+  function teleportDimension() {
+    if (dim === 'overworld') {
+      returnPos = { x: player.pos.x, y: player.pos.y, z: player.pos.z };
+      dim = 'nether'; edits = editsByDim.nether;
+      const ax = Math.round(player.pos.x), az = Math.round(player.pos.z);
+      const fy = buildNetherArrival(ax, az);
+      // portal column is at ax+1 (dx=1); stand the player inside it, feet at fy+1
+      player.pos.set(ax + 1, fy + 1 + player.height, az);
+      flashName('⛧ Ад');
+    } else {
+      dim = 'overworld'; edits = editsByDim.overworld;
+      if (returnPos) player.pos.set(returnPos.x, returnPos.y, returnPos.z);
+      flashName('☀ Верхний мир');
+    }
+    player.vel.set(0, 0, 0);
+    applyDimensionSky();
+    reloadWorld();
+  }
+  function handlePortal() {
+    const bx = Math.round(player.pos.x), bz = Math.round(player.pos.z);
+    const feet = Math.round(player.pos.y - player.height + 0.3);
+    const head = Math.round(player.pos.y - 0.2);
+    const inPortal = isPortalBlock(bx, feet, bz) || isPortalBlock(bx, head, bz);
+    if (!inPortal) { portalCooldown = false; return; }
+    if (portalCooldown) return;
+    portalCooldown = true;
+    teleportDimension();
   }
 
   let last = performance.now();
