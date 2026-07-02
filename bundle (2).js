@@ -8,7 +8,7 @@
   renderer.setPixelRatio(window.devicePixelRatio);
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x87ceeb);
-  scene.fog = new THREE.Fog(0x87ceeb, 40, 120);
+  scene.fog = new THREE.Fog(0x87ceeb, 24, 46); // hides the chunk streaming edge
 
   const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 500);
 
@@ -27,13 +27,30 @@
 
   // ---- Voxel world ----
   const BLOCK = 1;
-  const WORLD_SIZE = 32; // 32x32 columns
+  // fresh random seed each load → a different world every time
+  const SEED = Math.floor(Math.random() * 100000);
   const BLOCK_TYPES = {
     grass: { top: 0x6abe30, side: 0x8a6a3d },
     dirt: { top: 0x8a6a3d, side: 0x8a6a3d },
     stone: { top: 0x9a9a9a, side: 0x9a9a9a },
     sand: { top: 0xe0d18b, side: 0xe0d18b },
     water: { top: 0x3f7fbf, side: 0x3f7fbf },
+    wood: { top: 0xb08a4a, side: 0x6b4f2a },
+    leaves: { top: 0x4a8f2a, side: 0x4a8f2a },
+    crafting: { top: 0x9c6b3a, side: 0x7a5228 },
+    furnace: { top: 0x6e6e6e, side: 0x5a5a5a },
+    chest: { top: 0x8a5a24, side: 0x9c6b2e },
+    torch: { top: 0xffcf5a, side: 0x8a5a24 },
+  };
+
+  // ore spot colors (drawn over a stone base)
+  const ORE_COLORS = {
+    coal:     0x2b2b2b,
+    iron:     0xd8a06a,
+    gold:     0xf2d045,
+    diamond:  0x5ff0e0,
+    redstone: 0xe02020,
+    lapis:    0x2848d0,
   };
 
   // ---- Pixel-art textures (Minecraft-style) ----
@@ -200,6 +217,227 @@
     return finishTexture(cnv, true);
   }
 
+  function makeWoodSideTexture() {
+    // vertical bark: brown base with darker vertical streaks
+    const size = 32;
+    const { cnv, ctx } = newCanvas(size);
+    const bark = hexToRgb(BLOCK_TYPES.wood.side);
+    for (let x = 0; x < size; x++) {
+      const streak = (hash(x * 0.5, 0, 21) - 0.5) * 40;
+      for (let y = 0; y < size; y++) {
+        const fine = (hash(x, y, 22) - 0.5) * 16;
+        ctx.fillStyle = shade(bark, streak + fine);
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+    return finishTexture(cnv, false);
+  }
+
+  function makeWoodTopTexture() {
+    // concentric-ish rings around the center
+    const size = 32;
+    const { cnv, ctx } = newCanvas(size);
+    const ring = hexToRgb(BLOCK_TYPES.wood.top);
+    const c = size / 2;
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const d = Math.hypot(x - c, y - c);
+        const band = Math.sin(d * 1.4) * 22;
+        const noise = (hash(x, y, 23) - 0.5) * 12;
+        ctx.fillStyle = shade(ring, band + noise);
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+    return finishTexture(cnv, false);
+  }
+
+  function makeLeavesTexture() {
+    // clumpy green foliage with lighter/darker leaves
+    const size = 32;
+    const { cnv, ctx } = newCanvas(size);
+    const leaf = hexToRgb(BLOCK_TYPES.leaves.top);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const clump = (hash(x * 0.3, y * 0.3, 31) - 0.5) * 40;
+        const fine = (hash(x, y, 32) - 0.5) * 30;
+        ctx.fillStyle = shade(leaf, clump + fine);
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+    return finishTexture(cnv, true);
+  }
+
+  // paint the smooth grey stone base into a ctx (shared by stone + ores)
+  function paintStone(ctx, size) {
+    const base = [140, 140, 140];
+    for (let y = 0; y < size; y++) {
+      const band = (hash(0, y, 43) - 0.5) * 30; // whole-row tint → horizontal streaks
+      for (let x = 0; x < size; x++) {
+        const blocky = (hash(Math.floor(x / 2), y, 41) - 0.5) * 20; // wide-ish cells
+        const fine = (hash(x, y, 42) - 0.5) * 10;
+        ctx.fillStyle = shade(base, band + blocky + fine);
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+  }
+
+  function makePlainStoneTexture() {
+    const size = 16;
+    const { cnv, ctx } = newCanvas(size);
+    paintStone(ctx, size);
+    return finishTexture(cnv, true);
+  }
+
+  function makeCraftingTopTexture() {
+    // wooden plank base with a dark 3x3 crafting grid drawn on top
+    const size = 16;
+    const { cnv, ctx } = newCanvas(size);
+    const plank = hexToRgb(BLOCK_TYPES.crafting.top);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const grain = (hash(x, Math.floor(y / 4), 71) - 0.5) * 22;
+        ctx.fillStyle = shade(plank, grain);
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+    ctx.fillStyle = 'rgba(40,25,10,0.85)';
+    for (const c of [0, 5, 10, 15]) { ctx.fillRect(0, c, size, 1); ctx.fillRect(c, 0, 1, size); }
+    return finishTexture(cnv, false);
+  }
+
+  function makeCraftingSideTexture() {
+    // planks with a crossed-tool mark, like the workbench side
+    const size = 16;
+    const { cnv, ctx } = newCanvas(size);
+    const plank = hexToRgb(BLOCK_TYPES.crafting.side);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const grain = (hash(x, Math.floor(y / 4), 72) - 0.5) * 20;
+        ctx.fillStyle = shade(plank, grain);
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+    ctx.fillStyle = 'rgba(30,18,6,0.8)';
+    ctx.fillRect(0, 4, size, 1); // plank seams
+    ctx.fillRect(0, 9, size, 1);
+    for (let i = 3; i < 13; i++) { ctx.fillRect(i, i, 1, 1); ctx.fillRect(size - 1 - i, i, 1, 1); } // X mark
+    return finishTexture(cnv, false);
+  }
+
+  function makeFurnaceSideTexture(front) {
+    // grey stone body; front face has a dark furnace mouth
+    const size = 16;
+    const { cnv, ctx } = newCanvas(size);
+    const base = [95, 95, 95];
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        ctx.fillStyle = shade(base, (hash(x, y, 81) - 0.5) * 30);
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+    if (front) {
+      ctx.fillStyle = '#2a2a2a';
+      ctx.fillRect(4, 6, 8, 7); // mouth
+      ctx.fillStyle = '#111';
+      ctx.fillRect(5, 8, 6, 4);
+    }
+    return finishTexture(cnv, false);
+  }
+
+  function makeChestTexture(top) {
+    // brown wood with a lighter panel border and a metal latch
+    const size = 16;
+    const { cnv, ctx } = newCanvas(size);
+    const wood = hexToRgb(BLOCK_TYPES.chest.side);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        ctx.fillStyle = shade(wood, (hash(x, Math.floor(y / 3), 82) - 0.5) * 24);
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+    ctx.strokeStyle = 'rgba(40,25,10,0.8)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(1.5, 1.5, size - 3, size - 3);
+    if (!top) {
+      ctx.fillStyle = '#3a3a3a';
+      ctx.fillRect(7, 7, 2, 3); // latch
+    }
+    return finishTexture(cnv, false);
+  }
+
+  function makeTorchTexture() {
+    // dark handle with a glowing tip
+    const size = 16;
+    const { cnv, ctx } = newCanvas(size);
+    ctx.fillStyle = '#5a3c1a';
+    for (let y = 0; y < size; y++) ctx.fillRect(7, y, 2, 1); // wooden stick
+    ctx.fillStyle = '#ffcf5a';
+    ctx.fillRect(6, 1, 4, 4); // flame
+    ctx.fillStyle = '#fff2b0';
+    ctx.fillRect(7, 2, 2, 2);
+    return finishTexture(cnv, false);
+  }
+
+  // fixed, hand-drawn ore-spot layout (16x16). 'X' marks an ore pixel.
+  // recolored per ore; edge pixels are auto-shadowed for a 3D look.
+  const ORE_MASK = [
+    '................',
+    '...XX.......XX..',
+    '..XXXX.....XXX..',
+    '..XXX......XX...',
+    '...X............',
+    '.......XX.......',
+    '....X.XXXX..X...',
+    '...XXX.XX..XXX..',
+    '...XX......XXX..',
+    '............X...',
+    '.....XX.........',
+    '..X.XXXX....XX..',
+    '.XXX.XX....XXXX.',
+    '.XXX.......XXX..',
+    '..X.........X...',
+    '................',
+  ];
+
+  function makeOreTexture(spotHex) {
+    const size = 16;
+    const { cnv, ctx } = newCanvas(size);
+    paintStone(ctx, size);
+    const rgb = hexToRgb(spotHex);
+    const on = (x, y) => x >= 0 && y >= 0 && x < size && y < size && ORE_MASK[y][x] === 'X';
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        if (!on(x, y)) continue;
+        // shadow where the blob ends on the bottom/right → fake depth
+        const edge = !on(x + 1, y) || !on(x, y + 1);
+        const highlight = !on(x - 1, y) && !on(x, y - 1); // top-left rim brighter
+        let amt = edge ? -55 : 8;
+        if (highlight) amt = 45;
+        ctx.fillStyle = shade(rgb, amt);
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+    return finishTexture(cnv, true);
+  }
+
+  function makeBedrockTexture() {
+    // dark grey rubble with scattered near-black and light-grey blocky patches
+    const size = 16;
+    const { cnv, ctx } = newCanvas(size);
+    const base = [88, 88, 88];
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const r = hash(x, y, 51);
+        let amt = (hash(Math.floor(x / 2), y, 52) - 0.5) * 30; // subtle blocky grey variation
+        if (r > 0.96) amt = 40;        // rare lighter chip
+        else if (r < 0.06) amt = -45;  // rare darker chip
+        ctx.fillStyle = shade(base, amt);
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+    return finishTexture(cnv, true);
+  }
+
   // loads an image via Image()+canvas (reliable path, unlike THREE.TextureLoader
   // which rendered black under the local dev server); starts grey, swaps in once loaded
   function loadImageTexture(url) {
@@ -231,10 +469,26 @@
     grassTop: makeGrassTopTexture(),
     grassSide: makeGrassSideTexture(),
     dirt: makeDirtTexture(),
-    stone: loadImageTexture('data:image/jpeg;base64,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'),
-    bedrock: loadImageTexture('data:image/png;base64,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'),
+    stone: makePlainStoneTexture(),
+    bedrock: makeBedrockTexture(),
     sand: makeNoiseTexture(BLOCK_TYPES.sand.top, 7, 25),
     water: makeNoiseTexture(BLOCK_TYPES.water.top, 8, 20),
+    woodSide: makeWoodSideTexture(),
+    woodTop: makeWoodTopTexture(),
+    leaves: makeLeavesTexture(),
+    coalOre: makeOreTexture(ORE_COLORS.coal),
+    ironOre: makeOreTexture(ORE_COLORS.iron),
+    goldOre: makeOreTexture(ORE_COLORS.gold),
+    diamondOre: makeOreTexture(ORE_COLORS.diamond),
+    redstoneOre: makeOreTexture(ORE_COLORS.redstone),
+    lapisOre: makeOreTexture(ORE_COLORS.lapis),
+    craftingTop: makeCraftingTopTexture(),
+    craftingSide: makeCraftingSideTexture(),
+    furnaceFront: makeFurnaceSideTexture(true),
+    furnaceSide: makeFurnaceSideTexture(false),
+    chestTop: makeChestTexture(true),
+    chestSide: makeChestTexture(false),
+    torch: makeTorchTexture(),
   };
 
   function makeMaterial(tex) {
@@ -253,23 +507,77 @@
     bedrock: makeMaterial(TEXTURES.bedrock),
     sand: makeMaterial(TEXTURES.sand),
     water: makeMaterial(TEXTURES.water),
+    wood: [
+      makeMaterial(TEXTURES.woodSide), makeMaterial(TEXTURES.woodSide),
+      makeMaterial(TEXTURES.woodTop), makeMaterial(TEXTURES.woodTop),
+      makeMaterial(TEXTURES.woodSide), makeMaterial(TEXTURES.woodSide),
+    ],
+    leaves: makeMaterial(TEXTURES.leaves),
+    coalOre: makeMaterial(TEXTURES.coalOre),
+    ironOre: makeMaterial(TEXTURES.ironOre),
+    goldOre: makeMaterial(TEXTURES.goldOre),
+    diamondOre: makeMaterial(TEXTURES.diamondOre),
+    redstoneOre: makeMaterial(TEXTURES.redstoneOre),
+    lapisOre: makeMaterial(TEXTURES.lapisOre),
+    crafting: [
+      makeMaterial(TEXTURES.craftingSide), makeMaterial(TEXTURES.craftingSide),
+      makeMaterial(TEXTURES.craftingTop), makeMaterial(TEXTURES.craftingTop),
+      makeMaterial(TEXTURES.craftingSide), makeMaterial(TEXTURES.craftingSide),
+    ],
+    furnace: [
+      makeMaterial(TEXTURES.furnaceSide), makeMaterial(TEXTURES.furnaceSide),
+      makeMaterial(TEXTURES.furnaceSide), makeMaterial(TEXTURES.furnaceSide),
+      makeMaterial(TEXTURES.furnaceFront), makeMaterial(TEXTURES.furnaceSide),
+    ],
+    chest: [
+      makeMaterial(TEXTURES.chestSide), makeMaterial(TEXTURES.chestSide),
+      makeMaterial(TEXTURES.chestTop), makeMaterial(TEXTURES.chestTop),
+      makeMaterial(TEXTURES.chestSide), makeMaterial(TEXTURES.chestSide),
+    ],
+    torch: new THREE.MeshBasicMaterial({ map: TEXTURES.torch }), // glows (unlit)
   };
 
   const geo = new THREE.BoxGeometry(BLOCK, BLOCK, BLOCK);
-  const world = new Map(); // key "x,y,z" -> mesh
+  const world = new Map(); // key "x,y,z" -> mesh (currently loaded blocks only)
   function key(x, y, z) { return `${x},${y},${z}`; }
 
-  function heightAt(x, z) {
-    return Math.floor(
-      4 +
-      Math.sin(x * 0.18) * 2 +
-      Math.cos(z * 0.15) * 2 +
-      Math.sin((x + z) * 0.08) * 1.5
-    );
+  // ---- Chunk streaming (Minecraft-style) ----
+  const CHUNK = 8;          // columns per chunk edge
+  const VIEW = 4;           // load radius in chunks around the player
+  const WORLD_LIMIT = 5000; // half-extent → a 10000 × 10000 world
+  const chunks = new Map(); // "cx,cz" -> { keys: [world-keys created by this chunk] }
+  const edits = new Map();  // "x,y,z" -> type (player-placed/changed) or null (removed)
+  let genKeys = null;       // while loading a chunk, created keys are pushed here
+  function chunkKeyOf(x, z) { return Math.floor(x / CHUNK) + ',' + Math.floor(z / CHUNK); }
+
+  // smooth value noise from the per-pixel hash, interpolated on an integer grid
+  function vnoise(x, z, freq, seed) {
+    const xf = x * freq, zf = z * freq;
+    const x0 = Math.floor(xf), z0 = Math.floor(zf);
+    const tx = xf - x0, tz = zf - z0;
+    const s = (t) => t * t * (3 - 2 * t); // smoothstep
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const a = lerp(hash(x0, z0, seed), hash(x0 + 1, z0, seed), s(tx));
+    const b = lerp(hash(x0, z0 + 1, seed), hash(x0 + 1, z0 + 1, seed), s(tx));
+    return lerp(a, b, s(tz));
   }
 
-  const WORLD_BOTTOM = -34; // deepest layer; surface sits around y=4..8, so this is ~30-35 blocks down
-  const BEDROCK_LEVEL = WORLD_BOTTOM + 2; // y <= this is unbreakable stone at the bottom of the world
+  // multi-octave terrain height, seeded per world → randomized, rolling hills
+  const heightCache = new Map();
+  function heightAt(x, z) {
+    const ck = x + ',' + z;
+    if (heightCache.has(ck)) return heightCache.get(ck);
+    let n = vnoise(x, z, 0.045, SEED) * 1.0
+          + vnoise(x, z, 0.11, SEED + 17) * 0.5
+          + vnoise(x, z, 0.24, SEED + 51) * 0.25;
+    n /= 1.75; // normalize to ~0..1
+    const h = Math.floor(1 + n * 16); // surface between y=1 and y=17
+    heightCache.set(ck, h);
+    return h;
+  }
+
+  const WORLD_BOTTOM = -80;   // absolute floor for physics scans
+  const CRUST_DEPTH = 75;     // how many blocks of ground exist below each surface column
 
   function addBlock(x, y, z, type, unbreakable = false) {
     const k = key(x, y, z);
@@ -277,8 +585,19 @@
     const mesh = new THREE.Mesh(geo, MATERIAL_SETS[type]);
     mesh.position.set(x, y, z);
     mesh.userData.unbreakable = unbreakable;
+    mesh.userData.type = type;
     scene.add(mesh);
     world.set(k, mesh);
+    // track this block under its owning chunk so it can be unloaded later
+    const list = genKeys || (chunks.get(chunkKeyOf(x, z)) || {}).keys;
+    if (list) list.push(k);
+  }
+
+  // gen-time placement that respects player edits (removed → skip, changed → override)
+  function genPlace(x, y, z, type, unbreakable) {
+    const k = key(x, y, z);
+    if (edits.has(k)) { const t = edits.get(k); if (t) addBlock(x, y, z, t, false); return; }
+    addBlock(x, y, z, type, unbreakable);
   }
 
   function removeBlock(x, y, z) {
@@ -289,22 +608,153 @@
     world.delete(k);
   }
 
-  const half = WORLD_SIZE / 2;
-  for (let x = -half; x < half; x++) {
-    for (let z = -half; z < half; z++) {
-      const h = heightAt(x, z);
-      for (let y = WORLD_BOTTOM; y <= h; y++) {
-        let type = 'stone';
-        if (y === h) type = h <= 3 ? 'sand' : 'grass';
-        else if (y >= h - 2) type = 'dirt';
-        else if (y <= BEDROCK_LEVEL) type = 'bedrock';
-        addBlock(x, y, z, type, type === 'bedrock');
+  // plant a tree: wood trunk topped with a rounded blob of leaves
+  function plantTree(x, groundY, z) {
+    const trunkH = 4 + Math.floor(hash(x, z, 71) * 2); // 4..5 tall
+    const topY = groundY + trunkH;
+    for (let i = 1; i <= trunkH; i++) genPlace(x, groundY + i, z, 'wood', false);
+    // leaf canopy: two wide layers around the top, then a small cap
+    for (let ly = topY - 1; ly <= topY + 1; ly++) {
+      const r = ly < topY ? 2 : 1; // wider below, narrower on top
+      for (let dx = -r; dx <= r; dx++) {
+        for (let dz = -r; dz <= r; dz++) {
+          if (Math.abs(dx) === r && Math.abs(dz) === r) continue; // trim corners
+          if (dx === 0 && dz === 0 && ly < topY) continue; // leave trunk space
+          genPlace(x + dx, ly, z + dz, 'leaves', false);
+        }
       }
+    }
+    genPlace(x, topY + 1, z, 'leaves', false); // crown
+  }
+
+  // pick an ore for a stone block, or null. `d` = blocks below the surface.
+  function oreAt(x, y, z, d) {
+    const r = hash(x + y * 7 + SEED, z - y * 3, 88);
+    if (r > 0.965) return 'coal';                 // common, any depth
+    if (d > 2 && r > 0.945) return 'iron';
+    if (d > 5 && r > 0.925) return 'gold';
+    if (d > 5 && r > 0.905) return 'redstone';
+    if (d > 3 && r > 0.895) return 'lapis';
+    if (d > 8 && r > 0.885) return 'diamond';     // deep and rare
+    return null;
+  }
+
+  const ORE_BLOCK = {
+    coal: 'coalOre', iron: 'ironOre', gold: 'goldOre',
+    diamond: 'diamondOre', redstone: 'redstoneOre', lapis: 'lapisOre',
+  };
+
+  function treeAt(x, z) {
+    if (Math.abs(x) <= 1 && Math.abs(z) <= 1) return false; // keep spawn clear
+    return hash(x + SEED, z, 99) > 0.985;
+  }
+  function trunkHeight(cx, cz) { return 4 + Math.floor(hash(cx, cz, 71) * 2); } // 4..5
+
+  // is (x,y,z) part of a tree above the terrain? mirrors the old plantTree shape
+  function treeBlockAt(x, y, z) {
+    for (let cx = x - 2; cx <= x + 2; cx++) {
+      for (let cz = z - 2; cz <= z + 2; cz++) {
+        if (!treeAt(cx, cz)) continue;
+        const gh = heightAt(cx, cz);
+        if (gh <= 2) continue;
+        const topY = gh + trunkHeight(cx, cz);
+        if (x === cx && z === cz && y >= gh + 1 && y <= topY) return 'wood'; // trunk
+        if (y >= topY - 1 && y <= topY + 1) {                                // leaf canopy
+          const r = y < topY ? 2 : 1;
+          const dx = x - cx, dz = z - cz;
+          if (Math.abs(dx) <= r && Math.abs(dz) <= r
+            && !(Math.abs(dx) === r && Math.abs(dz) === r)
+            && !(dx === 0 && dz === 0 && y < topY)) return 'leaves';
+        }
+      }
+    }
+    return null;
+  }
+
+  // logical block type at any coordinate (edits override procedural terrain + trees)
+  function blockTypeAt(x, y, z) {
+    const k = key(x, y, z);
+    if (edits.has(k)) return edits.get(k); // placed type, or null if removed
+    const h = heightAt(x, z);
+    const bottom = h - CRUST_DEPTH;
+    if (y > h) return treeBlockAt(x, y, z);
+    if (y < bottom) return null;
+    if (y === h) return h <= 2 ? 'sand' : 'grass';
+    if (y >= h - 2) return 'dirt';
+    if (y === bottom) return 'bedrock';
+    const ore = oreAt(x, y, z, h - y);
+    return ore ? ORE_BLOCK[ore] : 'stone';
+  }
+
+  // a block needs a mesh only if at least one neighbor is air (visible face)
+  function isExposed(x, y, z) {
+    return !blockTypeAt(x + 1, y, z) || !blockTypeAt(x - 1, y, z)
+      || !blockTypeAt(x, y + 1, z) || !blockTypeAt(x, y - 1, z)
+      || !blockTypeAt(x, y, z + 1) || !blockTypeAt(x, y, z - 1);
+  }
+
+  function loadChunk(cx, cz) {
+    const kk = cx + ',' + cz;
+    if (chunks.has(kk)) return;
+    const rec = { keys: [] };
+    chunks.set(kk, rec);
+    genKeys = rec.keys;
+    const x0 = cx * CHUNK, z0 = cz * CHUNK;
+    for (let x = x0; x < x0 + CHUNK; x++) {
+      for (let z = z0; z < z0 + CHUNK; z++) {
+        const h = heightAt(x, z);
+        for (let y = h - CRUST_DEPTH; y <= h + 8; y++) { // +8 covers trees above ground
+          const t = blockTypeAt(x, y, z);
+          if (t && isExposed(x, y, z)) addBlock(x, y, z, t, t === 'bedrock');
+        }
+      }
+    }
+    // player-placed blocks in this chunk outside the scanned band (towers, etc.)
+    for (const [k, t] of edits) {
+      if (t == null || world.has(k)) continue;
+      const c = k.indexOf(','), c2 = k.indexOf(',', c + 1);
+      const ex = +k.slice(0, c), ez = +k.slice(c2 + 1);
+      if (chunkKeyOf(ex, ez) === kk) { const ey = +k.slice(c + 1, c2); addBlock(ex, ey, ez, t, false); }
+    }
+    genKeys = null;
+  }
+
+  function unloadChunk(kk) {
+    const rec = chunks.get(kk);
+    if (!rec) return;
+    for (const k of rec.keys) {
+      const mesh = world.get(k);
+      if (mesh) { scene.remove(mesh); world.delete(k); }
+    }
+    chunks.delete(kk);
+  }
+
+  // after a block is removed, give its now-exposed neighbors meshes (so you can dig deeper)
+  function revealAround(x, y, z) {
+    const nb = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+    for (const [dx, dy, dz] of nb) {
+      const nx = x + dx, ny = y + dy, nz = z + dz;
+      if (world.has(key(nx, ny, nz))) continue;
+      const t = blockTypeAt(nx, ny, nz);
+      if (t) addBlock(nx, ny, nz, t, t === 'bedrock');
     }
   }
 
-  // test block: stone sitting on top of the grass at spawn, to compare lighting
-  addBlock(0, heightAt(0, 0) + 1, 0, 'stone');
+  let lastChunkKey = null;
+  function updateChunks() {
+    const pcx = Math.floor(player.pos.x / CHUNK), pcz = Math.floor(player.pos.z / CHUNK);
+    const ck = pcx + ',' + pcz;
+    if (ck === lastChunkKey) return;
+    lastChunkKey = ck;
+    for (let dcx = -VIEW; dcx <= VIEW; dcx++) {
+      for (let dcz = -VIEW; dcz <= VIEW; dcz++) loadChunk(pcx + dcx, pcz + dcz);
+    }
+    for (const kk of [...chunks.keys()]) {
+      const c = kk.indexOf(',');
+      const cx = +kk.slice(0, c), cz = +kk.slice(c + 1);
+      if (Math.abs(cx - pcx) > VIEW + 1 || Math.abs(cz - pcz) > VIEW + 1) unloadChunk(kk);
+    }
+  }
 
   // ---- Player (first person) ----
   const player = {
@@ -316,6 +766,54 @@
     height: 1.7,
     speed: 6,
   };
+
+  updateChunks(); // build the spawn area before the first frame
+
+  // ---- Character model (visible in third person, wears armor) ----
+  let thirdPerson = false;
+  const playerModel = new THREE.Group();
+  playerModel.visible = false;
+  scene.add(playerModel);
+
+  function bodyPart(w, h, d, color, x, y, z) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({ color }));
+    m.position.set(x, y, z);
+    playerModel.add(m);
+    return m;
+  }
+  // proportions relative to the group origin at the feet (total height ~1.7)
+  bodyPart(0.28, 0.65, 0.28, 0x3a5a8a, -0.14, 0.325, 0); // left leg (jeans)
+  bodyPart(0.28, 0.65, 0.28, 0x3a5a8a, 0.14, 0.325, 0);  // right leg
+  bodyPart(0.5, 0.6, 0.28, 0x1f8fb0, 0, 0.95, 0);        // torso (shirt)
+  bodyPart(0.18, 0.6, 0.24, 0xe8b48a, -0.34, 0.95, 0);   // left arm (skin)
+  bodyPart(0.18, 0.6, 0.24, 0xe8b48a, 0.34, 0.95, 0);    // right arm
+  bodyPart(0.5, 0.5, 0.5, 0xe8b48a, 0, 1.5, 0);          // head
+
+  // armor overlay shells (slightly larger, hidden until the piece is equipped)
+  const armorMesh = {
+    helmet:     bodyPart(0.6, 0.6, 0.6, 0xffffff, 0, 1.5, 0),
+    chestplate: bodyPart(0.62, 0.68, 0.36, 0xffffff, 0, 0.95, 0),
+    leggings:   bodyPart(0.6, 0.4, 0.34, 0xffffff, 0, 0.5, 0),
+    boots:      bodyPart(0.62, 0.28, 0.34, 0xffffff, 0, 0.14, 0),
+  };
+  for (const piece of Object.keys(armorMesh)) armorMesh[piece].visible = false;
+
+  function updateArmorModel() {
+    for (const piece of Object.keys(armorMesh)) {
+      const worn = equipped[piece];
+      const mesh = armorMesh[piece];
+      if (worn) {
+        mesh.visible = true;
+        mesh.material.color.set(TOOL_MAT[toolInfo(worn.tool).mat].color);
+      } else {
+        mesh.visible = false;
+      }
+    }
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if ((e.key || '').toLowerCase() === 'v' || e.code === 'KeyV') thirdPerson = !thirdPerson;
+  });
 
   const GRAVITY = -20;
   const JUMP_SPEED = 8;
@@ -399,23 +897,492 @@
     return null;
   }
 
+  // ---- Tools & mining rules (Minecraft-style) ----
+  // materials define tier / crafting resource / color; kinds define icon + which blocks they speed up
+  const TOOL_MAT = {
+    wood:    { tier: 1, res: 'wood',       color: '#8a6a3d', short: 'Дерев.' },
+    stone:   { tier: 2, res: 'stone',      color: '#9a9a9a', short: 'Камен.' },
+    iron:    { tier: 3, res: 'ironOre',    color: '#e8e8e8', short: 'Желез.' },
+    gold:    { tier: 3, res: 'goldOre',    color: '#f2d045', short: 'Золот.' },
+    diamond: { tier: 4, res: 'diamondOre', color: '#5ff0e0', short: 'Алмаз.' },
+  };
+  const TOOL_KIND = {
+    pickaxe: { icon: '⛏', name: 'кирка',  fast: ['stone', 'coalOre', 'ironOre', 'lapisOre', 'goldOre', 'redstoneOre', 'diamondOre'] },
+    axe:     { icon: '🪓', name: 'топор',  fast: ['wood', 'leaves', 'crafting', 'chest'] },
+    shovel:  { icon: '🥄', name: 'лопата', fast: ['dirt', 'grass', 'sand'] },
+    sword:   { icon: '🗡️', name: 'меч',    fast: ['leaves'] },
+    hoe:     { icon: '🌾', name: 'мотыга', fast: [] },
+  };
+  // armor pieces are craftable, stored/held, but purely cosmetic in this demo
+  const ARMOR_KIND = { helmet: '🪖', chestplate: '🦺', leggings: '👖', boots: '🥾' };
+  const ARMOR_NAME = { helmet: 'шлем', chestplate: 'нагрудник', leggings: 'поножи', boots: 'ботинки' };
+
+  // build lookup maps for every tool/armor id (e.g. "iron_pickaxe", "iron_helmet")
+  const TOOL_ICON = {}, TOOL_COLOR = {}, TOOL_NAME = {};
+  for (const [mat, m] of Object.entries(TOOL_MAT)) {
+    for (const [kind, k] of Object.entries(TOOL_KIND)) {
+      const id = `${mat}_${kind}`;
+      TOOL_ICON[id] = k.icon; TOOL_COLOR[id] = m.color; TOOL_NAME[id] = `${m.short} ${k.name}`;
+    }
+  }
+  const ARMOR_MATS = ['iron', 'gold', 'diamond'];
+  for (const mat of ARMOR_MATS) {
+    for (const [piece, icon] of Object.entries(ARMOR_KIND)) {
+      const id = `${mat}_${piece}`;
+      TOOL_ICON[id] = icon; TOOL_COLOR[id] = TOOL_MAT[mat].color; TOOL_NAME[id] = `${TOOL_MAT[mat].short} ${ARMOR_NAME[piece]}`;
+    }
+  }
+
+  function toolInfo(id) {
+    const [mat, kind] = id.split('_');
+    return { mat, kind, tier: TOOL_MAT[mat] ? TOOL_MAT[mat].tier : 0 };
+  }
+
+  // minimum pickaxe tier to break a block (0 = bare hand is fine).
+  // blocks needing a pickaxe drop nothing when broken without one.
+  const MINE_TIER = {
+    grass: 0, dirt: 0, sand: 0, wood: 0, leaves: 0, crafting: 0, chest: 0, torch: 0,
+    stone: 1, coalOre: 1, furnace: 1,
+    ironOre: 2, lapisOre: 2,
+    goldOre: 3, redstoneOre: 3, diamondOre: 3,
+  };
+
+  // nice labels + swatch color for blocks shown in the hotbar
+  const BLOCK_LABEL = {
+    grass: 'Трава', dirt: 'Земля', sand: 'Песок', stone: 'Камень',
+    wood: 'Дерево', leaves: 'Листва',
+    coalOre: 'Уголь', ironOre: 'Железо', goldOre: 'Золото',
+    diamondOre: 'Алмаз', redstoneOre: 'Редстоун', lapisOre: 'Лазурит',
+    crafting: 'Верстак', furnace: 'Печь', chest: 'Сундук', torch: 'Факел',
+  };
+  function blockSwatch(type) {
+    if (BLOCK_TYPES[type]) return '#' + BLOCK_TYPES[type].top.toString(16).padStart(6, '0');
+    // ores share the stone base; tint by ore color
+    const oreKey = { coalOre: 'coal', ironOre: 'iron', goldOre: 'gold', diamondOre: 'diamond', redstoneOre: 'redstone', lapisOre: 'lapis' }[type];
+    if (oreKey) return '#' + ORE_COLORS[oreKey].toString(16).padStart(6, '0');
+    return '#888';
+  }
+
+  // ---- Inventory / hotbar ----
+  const HOTBAR_SIZE = 9;
+  const hotbar = new Array(HOTBAR_SIZE).fill(null);
+  const MAIN_SIZE = 18;
+  const mainInv = new Array(MAIN_SIZE).fill(null);
+  const stores = [hotbar, mainInv]; // search hotbar first, then backpack
+  const equipped = { helmet: null, chestplate: null, leggings: null, boots: null }; // worn armor
+  let selected = 0;
+
+  // only a pickaxe gates stone/ore; returns its tier (0 if not holding a pickaxe)
+  function heldPickTier() {
+    const slot = hotbar[selected];
+    if (slot && slot.kind === 'tool') {
+      const info = toolInfo(slot.tool);
+      if (info.kind === 'pickaxe') return info.tier;
+    }
+    return 0;
+  }
+
+  // how much faster the held tool mines a given block (1 = bare hand)
+  function miningSpeed(type) {
+    const slot = hotbar[selected];
+    if (!slot || slot.kind !== 'tool') return 1;
+    const info = toolInfo(slot.tool);
+    const kind = TOOL_KIND[info.kind];
+    if (kind && kind.fast.includes(type)) return 1 + info.tier; // right tool → faster
+    return 1;
+  }
+
+  const MAX_STACK = 64;
+  function collectBlock(type) {
+    // stack into an existing slot of the same block that isn't full yet
+    for (const store of stores) {
+      for (const slot of store) {
+        if (slot && slot.kind === 'block' && slot.block === type && slot.count < MAX_STACK) { slot.count++; return; }
+      }
+    }
+    // otherwise drop into the first empty slot
+    for (const store of stores) {
+      for (let i = 0; i < store.length; i++) {
+        if (!store[i]) { store[i] = { kind: 'block', block: type, count: 1 }; return; }
+      }
+    }
+  }
+
+  function addTool(tool) {
+    for (const store of stores) {
+      for (let i = 0; i < store.length; i++) {
+        if (!store[i]) { store[i] = { kind: 'tool', tool }; return true; }
+      }
+    }
+    return false; // no room
+  }
+
+  function countItem(block) {
+    let n = 0;
+    for (const store of stores) {
+      for (const slot of store) if (slot && slot.kind === 'block' && slot.block === block) n += slot.count;
+    }
+    return n;
+  }
+
+  function consumeItem(block, amount) {
+    for (const store of stores) {
+      for (const slot of store) {
+        if (amount <= 0) break;
+        if (slot && slot.kind === 'block' && slot.block === block) {
+          const take = Math.min(slot.count, amount);
+          slot.count -= take; amount -= take;
+        }
+      }
+    }
+    for (const store of stores) {
+      for (let i = 0; i < store.length; i++) {
+        if (store[i] && store[i].kind === 'block' && store[i].count <= 0) store[i] = null;
+      }
+    }
+  }
+
+  // ---- Crafting ----
+  // table:false → craftable from the personal inventory (E); table:true → needs a workbench
+  const RECIPES = [];
+  // building blocks
+  RECIPES.push({ name: 'Верстак', block: 'crafting', cost: { wood: 4 }, table: false });
+  RECIPES.push({ name: 'Факел ×2', block: 'torch', out: 2, cost: { wood: 1, coalOre: 1 }, table: false });
+  RECIPES.push({ name: 'Сундук', block: 'chest', cost: { wood: 8 }, table: true });
+  RECIPES.push({ name: 'Печь', block: 'furnace', cost: { stone: 8 }, table: true });
+  // every tool: material × kind (all need a workbench)
+  const KIND_COST = { pickaxe: 3, axe: 3, shovel: 1, sword: 2, hoe: 2 };
+  for (const mat of Object.keys(TOOL_MAT)) {
+    for (const kind of Object.keys(TOOL_KIND)) {
+      const id = `${mat}_${kind}`;
+      RECIPES.push({ name: TOOL_NAME[id], tool: id, cost: { [TOOL_MAT[mat].res]: KIND_COST[kind] }, table: true });
+    }
+  }
+  // armor sets (iron/gold/diamond, cosmetic)
+  const ARMOR_COST = { helmet: 5, chestplate: 8, leggings: 7, boots: 4 };
+  for (const mat of ARMOR_MATS) {
+    for (const piece of Object.keys(ARMOR_KIND)) {
+      const id = `${mat}_${piece}`;
+      RECIPES.push({ name: TOOL_NAME[id], tool: id, cost: { [TOOL_MAT[mat].res]: ARMOR_COST[piece] }, table: true });
+    }
+  }
+  function canCraft(r) {
+    return Object.entries(r.cost).every(([b, n]) => countItem(b) >= n);
+  }
+  function craft(r) {
+    if (!canCraft(r)) return;
+    if (r.tool && !addTool(r.tool)) { flashName('Нет места в инвентаре'); return; }
+    Object.entries(r.cost).forEach(([b, n]) => consumeItem(b, n));
+    if (r.block) { for (let i = 0; i < (r.out || 1); i++) collectBlock(r.block); }
+    renderHotbar();
+    renderCraft();
+  }
+
+  // build the hotbar UI
+  const hotbarEl = document.createElement('div');
+  hotbarEl.style.cssText = 'position:fixed;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:4px;z-index:60;';
+  const slotEls = [];
+  for (let i = 0; i < HOTBAR_SIZE; i++) {
+    const s = document.createElement('div');
+    s.style.cssText = 'width:52px;height:52px;border:2px solid #222;background:rgba(20,20,20,0.6);border-radius:6px;position:relative;display:flex;align-items:center;justify-content:center;font-size:22px;color:#fff;text-shadow:0 1px 2px #000;cursor:pointer;';
+    s.addEventListener('click', () => { selected = i; renderHotbar(); });
+    hotbarEl.appendChild(s);
+    slotEls.push(s);
+  }
+  document.body.appendChild(hotbarEl);
+
+  const nameEl = document.createElement('div');
+  nameEl.style.cssText = 'position:fixed;bottom:74px;left:50%;transform:translateX(-50%);color:#fff;font-size:0.9rem;text-shadow:0 1px 3px #000;z-index:60;pointer-events:none;';
+  document.body.appendChild(nameEl);
+
+  function renderHotbar() {
+    for (let i = 0; i < HOTBAR_SIZE; i++) {
+      const el = slotEls[i];
+      const slot = hotbar[i];
+      el.style.borderColor = i === selected ? '#fff' : '#222';
+      el.innerHTML = '';
+      if (!slot) continue;
+      if (slot.kind === 'tool') {
+        el.textContent = TOOL_ICON[slot.tool];
+        el.style.color = TOOL_COLOR[slot.tool];
+      } else {
+        el.style.color = '#fff';
+        const sw = document.createElement('div');
+        sw.style.cssText = `width:30px;height:30px;border-radius:3px;background:${blockSwatch(slot.block)};box-shadow:inset 0 0 0 1px rgba(0,0,0,0.4);`;
+        el.appendChild(sw);
+        const cnt = document.createElement('span');
+        cnt.textContent = slot.count;
+        cnt.style.cssText = 'position:absolute;right:3px;bottom:1px;font-size:13px;font-weight:bold;';
+        el.appendChild(cnt);
+      }
+    }
+    const slot = hotbar[selected];
+    nameEl.textContent = slot
+      ? (slot.kind === 'tool' ? TOOL_NAME[slot.tool] : (BLOCK_LABEL[slot.block] || slot.block))
+      : '';
+  }
+  renderHotbar();
+
+  // ---- Inventory / crafting panel UI ----
+  let craftOpen = false;
+  let craftMode = 'inventory'; // 'inventory' (E) or 'table' (using a workbench)
+  const craftEl = document.createElement('div');
+  craftEl.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(15,20,12,0.96);border:2px solid #8bc34a;border-radius:10px;padding:18px 22px;z-index:80;color:#e0e0e0;min-width:320px;max-width:92vw;max-height:86vh;overflow-y:auto;display:none;font-family:sans-serif;';
+  document.body.appendChild(craftEl);
+
+  // stack currently "picked up" with the cursor while rearranging the inventory
+  let heldStack = null;
+  const cursorEl = document.createElement('div');
+  cursorEl.style.cssText = 'position:fixed;width:40px;height:40px;display:none;align-items:center;justify-content:center;pointer-events:none;z-index:90;transform:translate(-50%,-50%);';
+  document.body.appendChild(cursorEl);
+  function renderCursor() {
+    cursorEl.style.display = heldStack ? 'flex' : 'none';
+    cursorEl.innerHTML = heldStack ? slotHTML(heldStack) : '';
+  }
+  document.addEventListener('mousemove', (e) => {
+    if (!craftOpen) return;
+    cursorEl.style.left = e.clientX + 'px';
+    cursorEl.style.top = e.clientY + 'px';
+  });
+
+  // click a slot to pick up / drop / swap / merge its stack
+  function slotClick(store, i) {
+    const cur = store[i];
+    if (!heldStack) {
+      if (cur) { heldStack = cur; store[i] = null; }
+    } else if (!cur) {
+      store[i] = heldStack; heldStack = null;
+    } else if (cur.kind === 'block' && heldStack.kind === 'block' && cur.block === heldStack.block) {
+      const total = cur.count + heldStack.count; // merge same blocks, capped at 64
+      cur.count = Math.min(MAX_STACK, total);
+      const rest = total - cur.count;
+      heldStack = rest > 0 ? { kind: 'block', block: cur.block, count: rest } : null;
+    } else {
+      store[i] = heldStack; heldStack = cur; // swap
+    }
+    renderCursor(); renderCraft(); renderHotbar();
+  }
+
+  // click an armor slot to equip / unequip / swap the worn piece
+  function armorSlotClick(piece) {
+    const cur = equipped[piece];
+    if (!heldStack) {
+      if (cur) { heldStack = cur; equipped[piece] = null; }
+    } else if (heldStack.kind === 'tool' && toolInfo(heldStack.tool).kind === piece) {
+      equipped[piece] = heldStack; heldStack = cur; // equip (swap with worn)
+    } else {
+      return; // only matching armor can go here
+    }
+    updateArmorModel();
+    renderCursor(); renderCraft(); renderHotbar();
+  }
+
+  function slotHTML(slot) {
+    if (!slot) return '';
+    if (slot.kind === 'tool') {
+      return `<span style="font-size:22px;color:${TOOL_COLOR[slot.tool]};text-shadow:0 1px 2px #000;">${TOOL_ICON[slot.tool]}</span>`;
+    }
+    return `<div style="width:26px;height:26px;border-radius:3px;background:${blockSwatch(slot.block)};box-shadow:inset 0 0 0 1px rgba(0,0,0,0.4);"></div>`
+      + `<span style="position:absolute;right:3px;bottom:1px;font-size:12px;font-weight:bold;">${slot.count}</span>`;
+  }
+
+  function renderCraft() {
+    if (!craftOpen) { craftEl.style.display = 'none'; return; }
+    craftEl.style.display = 'block';
+    const title = craftMode === 'table' ? '🔨 Верстак' : '🎒 Инвентарь';
+    craftEl.innerHTML = `<h3 style="color:#8bc34a;margin-bottom:12px;letter-spacing:0.05em;">${title}</h3>`;
+
+    // inventory grid: backpack (18) then hotbar row (9)
+    const gridWrap = document.createElement('div');
+    gridWrap.style.cssText = 'display:flex;flex-direction:column;gap:4px;margin-bottom:14px;';
+    // store = the backing array, start = first index in it, isHotbar highlights the selected slot
+    const makeRow = (store, start, count, isHotbar) => {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;gap:4px;';
+      for (let i = 0; i < count; i++) {
+        const idx = start + i;
+        const slot = store[idx];
+        const cell = document.createElement('div');
+        const sel = isHotbar && idx === selected;
+        cell.style.cssText = `width:40px;height:40px;border:2px solid ${sel ? '#fff' : '#2a331f'};background:rgba(20,20,20,0.6);border-radius:5px;position:relative;display:flex;align-items:center;justify-content:center;cursor:pointer;`;
+        cell.innerHTML = slotHTML(slot);
+        cell.addEventListener('click', () => slotClick(store, idx));
+        row.appendChild(cell);
+      }
+      return row;
+    };
+    for (let r = 0; r < 2; r++) gridWrap.appendChild(makeRow(mainInv, r * 9, 9, false));
+    const hb = makeRow(hotbar, 0, 9, true);
+    hb.style.marginTop = '6px';
+    gridWrap.appendChild(hb);
+
+    // worn-armor slots (click to equip/unequip)
+    const armorWrap = document.createElement('div');
+    armorWrap.style.cssText = 'display:flex;gap:6px;align-items:center;margin-bottom:14px;';
+    armorWrap.innerHTML = '<span style="font-size:0.85rem;color:#aed581;">🛡️ Броня:</span>';
+    for (const piece of ['helmet', 'chestplate', 'leggings', 'boots']) {
+      const cell = document.createElement('div');
+      cell.title = ARMOR_NAME[piece];
+      cell.style.cssText = 'width:40px;height:40px;border:2px solid #556b2f;background:rgba(20,20,20,0.6);border-radius:5px;position:relative;display:flex;align-items:center;justify-content:center;cursor:pointer;';
+      cell.innerHTML = equipped[piece] ? slotHTML(equipped[piece]) : `<span style="opacity:0.35;font-size:18px;">${ARMOR_KIND[piece]}</span>`;
+      cell.addEventListener('click', () => armorSlotClick(piece));
+      armorWrap.appendChild(cell);
+    }
+
+    craftEl.appendChild(gridWrap);
+    craftEl.appendChild(armorWrap);
+
+    // recipes for this mode
+    const recipes = RECIPES.filter((r) => craftMode === 'table' || !r.table);
+    recipes.forEach((r) => {
+      const ok = canCraft(r);
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:14px;padding:8px 0;border-top:1px solid #2a331f;';
+      const cost = Object.entries(r.cost).map(([b, n]) => `${BLOCK_LABEL[b] || b} ${countItem(b)}/${n}`).join(', ');
+      const icon = r.tool ? TOOL_ICON[r.tool] : '🧱';
+      const info = document.createElement('div');
+      info.innerHTML = `<div style="font-weight:bold;">${icon} ${r.name}</div><div style="font-size:0.8rem;color:${ok ? '#aed581' : '#e57373'};">${cost}</div>`;
+      const btn = document.createElement('button');
+      btn.textContent = 'Сделать';
+      btn.disabled = !ok;
+      btn.style.cssText = `padding:6px 14px;border:none;border-radius:6px;font-weight:bold;cursor:${ok ? 'pointer' : 'not-allowed'};background:${ok ? '#8bc34a' : '#3a3a3a'};color:${ok ? '#142006' : '#777'};`;
+      btn.addEventListener('click', () => craft(r));
+      row.appendChild(info); row.appendChild(btn);
+      craftEl.appendChild(row);
+    });
+
+    const tip = document.createElement('div');
+    tip.style.cssText = 'margin-top:12px;font-size:0.78rem;color:#78909c;';
+    tip.textContent = craftMode === 'table'
+      ? 'Клик — взять/переложить предмет. Кирки крафтятся тут. E — закрыть'
+      : 'Клик — взять/переложить предмет между слотами. E — закрыть';
+    craftEl.appendChild(tip);
+  }
+
+  function openCraft(mode) {
+    craftMode = mode;
+    craftOpen = true;
+    mouseHeld = false; stopMining();
+    if (document.pointerLockElement === canvas) document.exitPointerLock();
+    renderCraft();
+  }
+  function closeCraft() {
+    // don't lose a picked-up stack: drop it back into the first free slot
+    if (heldStack) {
+      for (const store of stores) {
+        const i = store.indexOf(null);
+        if (i !== -1) { store[i] = heldStack; heldStack = null; break; }
+      }
+      heldStack = null;
+      renderCursor(); renderHotbar();
+    }
+    craftOpen = false;
+    renderCraft();
+  }
+  function toggleCraft() { craftOpen ? closeCraft() : openCraft('inventory'); }
+
+  window.addEventListener('keydown', (e) => {
+    if ((e.key || '').toLowerCase() === 'e' || e.code === 'KeyE' || e.keyCode === 69) toggleCraft();
+  });
+
+  // select slots with number keys 1-9 and the mouse wheel
+  window.addEventListener('keydown', (e) => {
+    const n = parseInt(e.key, 10);
+    if (n >= 1 && n <= HOTBAR_SIZE) { selected = n - 1; renderHotbar(); }
+  });
+  // slot selection is number-keys only (1–9); mouse wheel is intentionally ignored
+
+  // ---- Breaking animation (hold LMB) ----
+  const BREAK_TIME = {
+    grass: 0.5, dirt: 0.5, sand: 0.5, wood: 0.6, leaves: 0.35, crafting: 0.6,
+    chest: 0.6, torch: 0.2, furnace: 1.2,
+    stone: 1.0, coalOre: 1.0, ironOre: 1.4, lapisOre: 1.4,
+    goldOre: 1.8, redstoneOre: 1.8, diamondOre: 1.8,
+  };
+  const breakOverlay = new THREE.Mesh(
+    new THREE.BoxGeometry(1.03, 1.03, 1.03),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0, depthWrite: false })
+  );
+  breakOverlay.visible = false;
+  scene.add(breakOverlay);
+  let mining = null;        // { x, y, z, progress, total }
+  let mouseHeld = false;
+  let wrongToolNotified = false;
+
+  function stopMining() {
+    mining = null;
+    breakOverlay.visible = false;
+  }
+
+  function updateMining(dt) {
+    if (!mouseHeld || craftOpen || document.pointerLockElement !== canvas) { if (mining) stopMining(); return; }
+    const r = raycastBlock();
+    if (!r) { stopMining(); return; }
+    const { x, y, z } = r.hit;
+    const mesh = world.get(key(x, y, z));
+    if (!mesh || mesh.userData.unbreakable) { stopMining(); return; }
+    const type = mesh.userData.type;
+    const need = MINE_TIER[type] || 0;
+    if (need > 0 && heldPickTier() < need) {
+      stopMining();
+      if (!wrongToolNotified) { flashName('Нужна кирка получше!'); wrongToolNotified = true; }
+      return;
+    }
+    if (!mining || mining.x !== x || mining.y !== y || mining.z !== z) {
+      const base = BREAK_TIME[type] != null ? BREAK_TIME[type] : 0.6;
+      mining = { x, y, z, progress: 0, total: base / miningSpeed(type) };
+      breakOverlay.position.set(x, y, z);
+      breakOverlay.visible = true;
+    }
+    mining.progress += dt;
+    const t = Math.min(1, mining.progress / mining.total);
+    breakOverlay.material.opacity = 0.15 + t * 0.55;
+    breakOverlay.scale.setScalar(1.03 - t * 0.07); // shrinks slightly as it "cracks"
+    if (mining.progress >= mining.total) {
+      edits.set(key(x, y, z), null); // remember the removal so the chunk won't regen it
+      removeBlock(x, y, z);
+      revealAround(x, y, z); // expose neighbors so you can keep digging
+      collectBlock(type);
+      renderHotbar();
+      stopMining();
+    }
+  }
+
   canvas.addEventListener('mousedown', (e) => {
     if (document.pointerLockElement !== canvas) return;
-    if (e.button === 0) breakBlock();
+    if (e.button === 0) { mouseHeld = true; wrongToolNotified = false; }
     else if (e.button === 2) placeBlock();
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 0) { mouseHeld = false; stopMining(); }
   });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
-  function breakBlock() {
-    const result = raycastBlock();
-    if (!result) return;
-    removeBlock(result.hit.x, result.hit.y, result.hit.z);
-  }
-
   function placeBlock() {
     const result = raycastBlock();
-    if (!result || !result.prev) return;
-    addBlock(result.prev.x, result.prev.y, result.prev.z, 'dirt');
+    if (!result) return;
+    // right-clicking a workbench opens the full crafting menu instead of placing
+    const target = world.get(key(result.hit.x, result.hit.y, result.hit.z));
+    if (target && target.userData.type === 'crafting') { openCraft('table'); return; }
+    const slot = hotbar[selected];
+    if (!slot || slot.kind !== 'block' || slot.count <= 0) return;
+    if (!result.prev) return;
+    // don't place inside the player
+    const px = Math.round(player.pos.x), pz = Math.round(player.pos.z);
+    const py = Math.round(player.pos.y), fy = Math.round(player.pos.y - player.height);
+    if (result.prev.x === px && result.prev.z === pz && (result.prev.y === py || result.prev.y === fy)) return;
+    edits.set(key(result.prev.x, result.prev.y, result.prev.z), slot.block); // persist across chunk reload
+    addBlock(result.prev.x, result.prev.y, result.prev.z, slot.block);
+    slot.count--;
+    if (slot.count <= 0) hotbar[selected] = null;
+    renderHotbar();
+  }
+
+  let nameTimer = null;
+  function flashName(msg) {
+    nameEl.textContent = msg;
+    if (nameTimer) clearTimeout(nameTimer);
+    nameTimer = setTimeout(renderHotbar, 900);
   }
 
   function update(dt) {
@@ -435,6 +1402,9 @@
 
     player.pos.x += move.x;
     player.pos.z += move.z;
+    // keep the player inside the 10000 × 10000 world
+    player.pos.x = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, player.pos.x));
+    player.pos.z = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, player.pos.z));
 
     player.vel.y += GRAVITY * dt;
     if (keys[' '] && player.onGround) {
@@ -453,7 +1423,22 @@
       player.onGround = false;
     }
 
-    camera.position.copy(player.pos);
+    // position the visible character at the player's feet, facing the look direction
+    const dir = new THREE.Vector3();
+    camera.getWorldDirection(dir);
+    playerModel.position.set(player.pos.x, player.pos.y - player.height, player.pos.z);
+    playerModel.rotation.y = Math.atan2(dir.x, dir.z);
+    playerModel.visible = thirdPerson;
+
+    if (thirdPerson) {
+      // orbit the camera behind and slightly above the character
+      camera.position.copy(player.pos).addScaledVector(dir, -4);
+      camera.position.y += 0.6;
+    } else {
+      camera.position.copy(player.pos);
+    }
+    updateChunks(); // stream chunks in/out as the player moves
+    updateMining(dt);
   }
 
   function groundHeightBelow(x, z, fromY) {
